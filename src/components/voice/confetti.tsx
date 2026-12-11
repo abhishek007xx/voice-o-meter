@@ -26,9 +26,11 @@ export function Confetti({ trigger }: { trigger: number }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rafRef = useRef(0);
   const particlesRef = useRef<Particle[]>([]);
+  const lastTriggerRef = useRef(0);
 
   useEffect(() => {
-    if (trigger <= 0) return;
+    if (trigger <= 0 || trigger === lastTriggerRef.current) return;
+    lastTriggerRef.current = trigger;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
@@ -98,5 +100,11 @@ export function Confetti({ trigger }: { trigger: number }) {
     return () => cancelAnimationFrame(rafRef.current);
   }, [trigger]);
 
-  return <canvas ref={canvasRef} aria-hidden className="pointer-events-none fixed inset-0 z-50" />;
+  return (
+    <canvas
+      ref={canvasRef}
+      aria-hidden
+      className="pointer-events-none fixed inset-0 z-50 h-full w-full"
+    />
+  );
 }

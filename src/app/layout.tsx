@@ -44,8 +44,8 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" suppressHydrationWarning>
-      <body className={`${bungee.variable} ${rubik.variable} antialiased`}>
+    <html lang="en" className={`${bungee.variable} ${rubik.variable}`} suppressHydrationWarning>
+      <body className="font-sans antialiased bg-[#0d0618] text-white">
         {children}
         <Toaster />
       </body>

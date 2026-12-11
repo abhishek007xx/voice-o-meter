@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { AnimatePresence, animate, motion } from "framer-motion";
 import { formatDistanceToNow } from "date-fns";
 import {
@@ -53,6 +53,110 @@ interface HallEntry {
 const RECORD_MS = 5000;
 const HALL_KEY = "voiceometer3000.hall";
 const NAME_KEY = "voiceometer3000.name";
+const EMPTY_HALL: HallEntry[] = [];
+
+const storageListeners = new Set<() => void>();
+const notifyStorageListeners = () => {
+  storageListeners.forEach((cb) => cb());
+};
+
+function subscribeStorage(callback: () => void) {
+  storageListeners.add(callback);
+  const onStorage = (e: StorageEvent) => {
+    if (e.key === null || e.key === HALL_KEY || e.key === NAME_KEY) {
+      callback();
+    }
+  };
+  window.addEventListener("storage", onStorage);
+  return () => {
+    storageListeners.delete(callback);
+    window.removeEventListener("storage", onStorage);
+  };
+}
+
+let cachedHallRaw: string | null = null;
+let cachedHallParsed: HallEntry[] = EMPTY_HALL;
+
+function isValidHallEntry(item: unknown): item is HallEntry {
+  if (!item || typeof item !== "object") return false;
+  const e = item as Record<string, unknown>;
+  return (
+    typeof e.id === "string" &&
+    typeof e.name === "string" &&
+    typeof e.score === "number" &&
+    Number.isFinite(e.score) &&
+    typeof e.hz === "number" &&
+    Number.isFinite(e.hz) &&
+    typeof e.title === "string" &&
+    typeof e.emoji === "string" &&
+    typeof e.ts === "number" &&
+    Number.isFinite(e.ts)
+  );
+}
+
+function getHallSnapshot(): HallEntry[] {
+  try {
+    const raw = localStorage.getItem(HALL_KEY);
+    if (raw === cachedHallRaw) return cachedHallParsed;
+    cachedHallRaw = raw;
+    if (!raw) {
+      cachedHallParsed = EMPTY_HALL;
+      return cachedHallParsed;
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      cachedHallParsed = EMPTY_HALL;
+      return cachedHallParsed;
+    }
+    cachedHallParsed = parsed.filter(isValidHallEntry).slice(0, 20);
+    return cachedHallParsed;
+  } catch {
+    return EMPTY_HALL;
+  }
+}
+
+function getServerHallSnapshot(): HallEntry[] {
+  return EMPTY_HALL;
+}
+
+function writeHallStorage(next: HallEntry[]) {
+  const serialized = JSON.stringify(next);
+  cachedHallRaw = serialized;
+  cachedHallParsed = next;
+  try {
+    if (next.length === 0) {
+      localStorage.removeItem(HALL_KEY);
+      cachedHallRaw = null;
+      cachedHallParsed = EMPTY_HALL;
+    } else {
+      localStorage.setItem(HALL_KEY, serialized);
+    }
+  } catch {
+    /* private mode — the Meter forgives */
+  }
+  notifyStorageListeners();
+}
+
+function getNameSnapshot(): string {
+  try {
+    return localStorage.getItem(NAME_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function getServerNameSnapshot(): string {
+  return "";
+}
+
+function writeNameStorage(next: string) {
+  try {
+    localStorage.setItem(NAME_KEY, next);
+  } catch {
+    /* ignore */
+  }
+  notifyStorageListeners();
+}
 
 const screenAnim = {
   initial: { opacity: 0, y: 24, scale: 0.98 },
@@ -85,7 +189,7 @@ export function VoiceOMeter() {
     setPhaseState(p);
   }, []);
 
-  const [name, setName] = useState("");
+  const name = useSyncExternalStore(subscribeStorage, getNameSnapshot, getServerNameSnapshot);
   const [countdown, setCountdown] = useState(3);
   const [currentPitch, setCurrentPitch] = useState<number | null>(null);
   const [sampleCount, setSampleCount] = useState(0);
@@ -93,7 +197,7 @@ export function VoiceOMeter() {
   const [analyzeMsgIdx, setAnalyzeMsgIdx] = useState(0);
   const [result, setResult] = useState<{ score: number; hz: number } | null>(null);
   const [rank, setRank] = useState(1);
-  const [hall, setHall] = useState<HallEntry[]>([]);
+  const hall = useSyncExternalStore(subscribeStorage, getHallSnapshot, getServerHallSnapshot);
   const [confettiTick, setConfettiTick] = useState(0);
   const [micError, setMicError] = useState<string | null>(null);
   const [tipIdx, setTipIdx] = useState(0);
@@ -105,27 +209,6 @@ export function VoiceOMeter() {
   const streamRef = useRef<MediaStream | null>(null);
   const rafRef = useRef(0);
   const pitchesRef = useRef<number[]>([]);
-
-  /* ---------- persistence ---------- */
-
-  useEffect(() => {
-    try {
-      const h = localStorage.getItem(HALL_KEY);
-      if (h) setHall(JSON.parse(h) as HallEntry[]);
-      const n = localStorage.getItem(NAME_KEY);
-      if (n) setName(n);
-    } catch {
-      /* private mode — the Meter forgives */
-    }
-  }, []);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(NAME_KEY, name);
-    } catch {
-      /* ignore */
-    }
-  }, [name]);
 
   /* ---------- audio lifecycle ---------- */
 
@@ -159,28 +242,22 @@ export function VoiceOMeter() {
 
   const saveToHall = (score: number, hz: number) => {
     const verdict = getVerdict(score);
+    const currentName = getNameSnapshot().trim().slice(0, 24) || ANONYMOUS_NAME;
     const entry: HallEntry = {
       id:
         typeof crypto !== "undefined" && crypto.randomUUID
           ? crypto.randomUUID()
           : `${Date.now()}-${Math.random()}`,
-      name: name.trim().slice(0, 24) || ANONYMOUS_NAME,
+      name: currentName,
       score,
       hz,
       title: verdict.title,
       emoji: verdict.emoji,
       ts: Date.now(),
     };
-    setRank(hall.filter((e) => e.score > score).length + 1);
-    setHall((prev) => {
-      const next = [entry, ...prev].slice(0, 20);
-      try {
-        localStorage.setItem(HALL_KEY, JSON.stringify(next));
-      } catch {
-        /* ignore */
-      }
-      return next;
-    });
+    const next = [entry, ...getHallSnapshot()].slice(0, 20);
+    setRank(next.filter((e) => e.score > score).length + 1);
+    writeHallStorage(next);
   };
 
   const finishRecording = async (session: number) => {
@@ -267,8 +344,22 @@ export function VoiceOMeter() {
       const AC =
         window.AudioContext ??
         (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AC) {
+        cleanupAudio();
+        setMicError(
+          "This browser doesn't support Web Audio analysis. Try updating Chrome, Edge, or Safari."
+        );
+        return;
+      }
       const ctx = new AC();
       audioCtxRef.current = ctx;
+      if (ctx.state === "suspended") {
+        await ctx.resume();
+      }
+      if (sessionRef.current !== session) {
+        cleanupAudio();
+        return;
+      }
       const source = ctx.createMediaStreamSource(stream);
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 2048;
@@ -295,6 +386,10 @@ export function VoiceOMeter() {
       const errName = err instanceof DOMException ? err.name : "";
       if (errName === "NotFoundError" || errName === "DevicesNotFoundError") {
         setMicError("No microphone found! The Meter is now just a very colorful thermometer. 🌡️");
+      } else if (errName === "NotReadableError" || errName === "TrackStartError") {
+        setMicError(
+          "Your microphone is busy in another app or failed to start. Close other mic apps and try again!"
+        );
       } else {
         setMicError(
           "Mic access denied! The Meter can't hear you — maybe it's shy? 🙈 Click the 🔒 icon in the address bar, allow the microphone, and try again."
@@ -303,13 +398,16 @@ export function VoiceOMeter() {
       cleanupAudio();
       setPhase("idle");
     } finally {
-      busyRef.current = false;
+      if (sessionRef.current === session) {
+        busyRef.current = false;
+      }
     }
   };
 
   const cancelTest = () => {
     sfx.click();
     sessionRef.current += 1; // invalidates every in-flight loop
+    busyRef.current = false;
     cleanupAudio();
     setCurrentPitch(null);
     setProgress(0);
@@ -323,16 +421,30 @@ export function VoiceOMeter() {
     try {
       if (navigator.share) {
         await navigator.share({ title: "VOICE-O-METER 3000", text });
-      } else {
-        await navigator.clipboard.writeText(text);
-        toast({
-          title: "Copied to clipboard! 🔥",
-          description: "Now go challenge your friends.",
-          className: "!border-white/20 !bg-[#241640] !text-white",
-        });
+        return;
       }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        return; // user cancelled the share sheet — no drama
+      }
+      // Fall back to clipboard if navigator.share failed for non-cancellation reasons
+    }
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error("Clipboard unavailable");
+      }
+      await navigator.clipboard.writeText(text);
+      toast({
+        title: "Copied to clipboard! 🔥",
+        description: "Now go challenge your friends.",
+        className: "!border-white/20 !bg-[#241640] !text-white",
+      });
     } catch {
-      /* user cancelled the share sheet — no drama */
+      toast({
+        title: "Couldn't copy automatically 😅",
+        description: "Your browser blocked clipboard access — screenshot your verdict instead!",
+        className: "!border-white/20 !bg-[#241640] !text-white",
+      });
     }
   };
 
@@ -347,12 +459,7 @@ export function VoiceOMeter() {
 
   const clearHall = () => {
     sfx.click();
-    setHall([]);
-    try {
-      localStorage.removeItem(HALL_KEY);
-    } catch {
-      /* ignore */
-    }
+    writeHallStorage(EMPTY_HALL);
     toast({
       title: "Hall of Fame demolished 🏚️",
       description: "All legendary voices have been forgotten.",
@@ -394,11 +501,13 @@ export function VoiceOMeter() {
               FUN-GRADE EQUIPMENT
             </span>
           </div>
-          <h1 className="font-display text-4xl leading-tight sm:text-5xl md:text-6xl">
-            <span className="text-[#ff2e88] drop-shadow-[0_0_25px_rgba(255,46,136,0.5)]">VOICE</span>
-            <span className="text-white/90">-O-</span>
-            <span className="text-[#ffd60a] drop-shadow-[0_0_25px_rgba(255,214,10,0.5)]">METER</span>
-            <sup className="ml-1 align-super text-2xl text-[#06d6a0] sm:text-3xl">3000</sup>
+          <h1 className="font-display text-[1.9rem] leading-tight sm:text-5xl md:text-6xl">
+            <span className="whitespace-nowrap">
+              <span className="text-[#ff2e88] drop-shadow-[0_0_25px_rgba(255,46,136,0.5)]">VOICE</span>
+              <span className="text-white/90">-O-</span>
+              <span className="text-[#ffd60a] drop-shadow-[0_0_25px_rgba(255,214,10,0.5)]">METER</span>
+              <sup className="ml-1 align-super text-lg text-[#06d6a0] sm:text-3xl">3000</sup>
+            </span>
           </h1>
           <p className="mx-auto max-w-xl text-sm text-white/55 sm:text-base">
             The world&apos;s most <span className="font-semibold text-white/80">unofficial</span>{" "}
@@ -461,7 +570,7 @@ export function VoiceOMeter() {
                 <Input
                   id="contestant-name"
                   value={name}
-                  onChange={(e) => setName(e.target.value)}
+                  onChange={(e) => writeNameStorage(e.target.value)}
                   maxLength={24}
                   placeholder={`Leave empty to compete as ${ANONYMOUS_NAME}`}
                   className="h-12 border-white/15 bg-[#160c2b] text-white placeholder:text-white/30 focus-visible:ring-[#ff2e88]"
@@ -623,8 +732,6 @@ export function VoiceOMeter() {
               {...screenAnim}
               aria-label="Analyzing"
               className="flex flex-col items-center gap-7 py-6"
-              role="status"
-              aria-live="polite"
             >
               <div className="relative">
                 <motion.div
@@ -643,7 +750,7 @@ export function VoiceOMeter() {
                 </motion.span>
               </div>
 
-              <div className="flex h-9 items-center">
+              <div className="flex h-9 items-center" role="status" aria-live="polite">
                 <AnimatePresence mode="wait">
                   <motion.p
                     key={analyzeMsgIdx}

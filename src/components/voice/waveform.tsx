@@ -40,6 +40,7 @@ export function Waveform({ analyserRef, active, className }: WaveformProps) {
 
     let raf = 0;
     const smoothed = new Array<number>(BARS).fill(0);
+    let dataBuffer = new Float32Array(0);
 
     const draw = () => {
       raf = requestAnimationFrame(draw);
@@ -57,14 +58,16 @@ export function Waveform({ analyserRef, active, className }: WaveformProps) {
 
       const an = analyserRef.current;
       if (an && active) {
-        const data = new Float32Array(an.fftSize);
-        an.getFloatTimeDomainData(data);
+        if (dataBuffer.length !== an.fftSize) {
+          dataBuffer = new Float32Array(an.fftSize);
+        }
+        an.getFloatTimeDomainData(dataBuffer);
         for (let b = 0; b < BARS; b++) {
-          const start = Math.floor((b / BARS) * data.length);
-          const end = Math.floor(((b + 1) / BARS) * data.length);
+          const start = Math.floor((b / BARS) * dataBuffer.length);
+          const end = Math.floor(((b + 1) / BARS) * dataBuffer.length);
           let peak = 0;
           for (let i = start; i < end; i++) {
-            const v = Math.abs(data[i]);
+            const v = Math.abs(dataBuffer[i]);
             if (v > peak) peak = v;
           }
           // fast attack, slow decay — like a real toy equalizer
@@ -80,7 +83,7 @@ export function Waveform({ analyserRef, active, className }: WaveformProps) {
       for (let b = 0; b < BARS; b++) {
         const v = Math.min(1, smoothed[b]);
         const barH = Math.max(2, v * (cy - 4));
-        ctx.fillStyle = barColor(BARS === 1 ? 0 : b / (BARS - 1));
+        ctx.fillStyle = barColor(b / Math.max(1, BARS - 1));
         const x = b * slot + (slot - barW) / 2;
         if (typeof ctx.roundRect === "function") {
           ctx.beginPath();

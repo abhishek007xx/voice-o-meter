@@ -3,7 +3,7 @@
  * Generates synthetic sine waves and checks the detector locks
  * onto the correct fundamental frequency.
  */
-import { autoCorrelate, machoScore, median } from "../src/lib/pitch";
+import { autoCorrelate, machoScore, median } from "../src/lib/pitch.ts";
 
 const SAMPLE_RATE = 48000;
 
@@ -49,14 +49,15 @@ for (const f of [110, 220]) {
 
 console.log("\n=== Noise rejection ===");
 const silence = new Float32Array(2048);
-console.log(
-  `${autoCorrelate(silence, SAMPLE_RATE) === -1 ? "✅" : "❌"} silence returns -1`
-);
+const silenceOk = autoCorrelate(silence, SAMPLE_RATE) === -1;
+console.log(`${silenceOk ? "✅" : "❌"} silence returns -1`);
+if (!silenceOk) failures++;
+
 const noise = new Float32Array(2048);
 for (let i = 0; i < noise.length; i++) noise[i] = (Math.random() - 0.5) * 0.02;
-console.log(
-  `${autoCorrelate(noise, SAMPLE_RATE) === -1 ? "✅" : "❌"} low noise returns -1`
-);
+const noiseOk = autoCorrelate(noise, SAMPLE_RATE) === -1;
+console.log(`${noiseOk ? "✅" : "❌"} low noise returns -1`);
+if (!noiseOk) failures++;
 
 console.log("\n=== Macho score mapping ===");
 const cases: [number, number][] = [
@@ -75,9 +76,9 @@ for (const [hz, expected] of cases) {
 
 console.log("\n=== Median robustness ===");
 const med = median([100, 105, 102, 400, 98]); // 400 is a cough/octave error
-console.log(
-  `${Math.abs(med - 102) < 1 ? "✅" : "❌"} median ignores outliers: ${med}`
-);
+const medOk = Math.abs(med - 102) < 1;
+console.log(`${medOk ? "✅" : "❌"} median ignores outliers: ${med}`);
+if (!medOk) failures++;
 
 console.log(
   `\n${failures === 0 ? "🎉 ALL TESTS PASSED" : `💥 ${failures} test(s) failed`}`
